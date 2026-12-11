@@ -14,7 +14,8 @@ import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 /** box is normalized (0..1) in the upright camera image. */
 data class Subject(val box: RectF, val label: String)
 
-class SubjectAnalyzer(private val onResult: (Subject?) -> Unit) : ImageAnalysis.Analyzer {
+/** Har frame par saare candidates (faces ya objects) ki list bhejta hai. */
+class SubjectAnalyzer(private val onResult: (List<Subject>) -> Unit) : ImageAnalysis.Analyzer {
 
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
@@ -44,16 +45,15 @@ class SubjectAnalyzer(private val onResult: (Subject?) -> Unit) : ImageAnalysis.
 
         faceDetector.process(image)
             .addOnSuccessListener { faces ->
-                val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                if (face != null) {
-                    onResult(personSubject(face.boundingBox, w, h))
+                if (faces.isNotEmpty()) {
+                    onResult(faces.map { personSubject(it.boundingBox, w, h) })
                     proxy.close()
                 } else {
                     detectObjects(image, w, h, proxy)
                 }
             }
             .addOnFailureListener {
-                onResult(null)
+                onResult(emptyList())
                 proxy.close()
             }
     }
@@ -61,15 +61,24 @@ class SubjectAnalyzer(private val onResult: (Subject?) -> Unit) : ImageAnalysis.
     private fun detectObjects(image: InputImage, w: Int, h: Int, proxy: ImageProxy) {
         objectDetector.process(image)
             .addOnSuccessListener { list ->
-                val best = list.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 onResult(
-                    best?.let {
-                        Subject(norm(it.boundingBox, w, h), it.labels.firstOrNull()?.text ?: "Object")
+                    list.map {
+                        Subject(norm(it.boundingBox, w, h), niceLabel(it.labels.firstOrNull()?.text))
                     }
                 )
             }
-            .addOnFailureListener { onResult(null) }
+            .addOnFailureListener { onResult(emptyList()) }
             .addOnCompleteListener { proxy.close() }
+    }
+
+    private fun niceLabel(text: String?): String = when (text) {
+        "Home good" -> "Ghar ka saaman"
+        "Fashion good" -> "Fashion item"
+        "Food" -> "Khana"
+        "Place" -> "Jagah"
+        "Plant" -> "Paudha"
+        null -> "Cheez"
+        else -> text
     }
 
     /** Face box ko upper-body jitna bada karta hai taaki framing sahi lage. */
