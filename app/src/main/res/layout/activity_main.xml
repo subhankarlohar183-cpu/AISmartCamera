@@ -5,11 +5,76 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
+    <!-- Top bar: logo + title + flash / timer / grid -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="4dp">
+
+        <ImageView
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:contentDescription="Logo"
+            android:src="@mipmap/ic_launcher" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingStart="10dp"
+            android:text="AI Smart Camera"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/flashBtn"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="⚡ OFF"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/timerBtn"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="⏱ OFF"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/gridBtn"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="▦ ON"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Camera preview (3:4, height code mein set hoti hai) -->
     <FrameLayout
         android:id="@+id/container"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_gravity="top">
+        android:layout_gravity="top"
+        android:layout_marginTop="56dp">
 
         <androidx.camera.view.PreviewView
             android:id="@+id/previewView"
@@ -42,6 +107,19 @@
                 android:textSize="16sp" />
         </com.google.android.material.card.MaterialCardView>
 
+        <TextView
+            android:id="@+id/countdownText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:shadowColor="#000000"
+            android:shadowRadius="12"
+            android:text="3"
+            android:textColor="#FFFFFF"
+            android:textSize="110sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/relockBtn"
             style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
@@ -55,6 +133,7 @@
             app:cornerRadius="20dp" />
     </FrameLayout>
 
+    <!-- Bottom controls -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -63,6 +142,7 @@
         android:orientation="vertical"
         android:padding="12dp">
 
+        <!-- Zoom -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -76,7 +156,7 @@
                 android:gravity="center"
                 android:text="1.0x"
                 android:textColor="#FFFFFF"
-                android:textSize="16sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <SeekBar
@@ -87,6 +167,34 @@
                 android:max="100" />
         </LinearLayout>
 
+        <!-- Exposure (EV) -->
+        <LinearLayout
+            android:id="@+id/evRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/evLabel"
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="EV 0"
+                android:textColor="#FFC857"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <SeekBar
+                android:id="@+id/evSeek"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:max="100"
+                android:progress="50" />
+        </LinearLayout>
+
+        <!-- Gallery | Mode | Shutter | Flip -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -94,23 +202,50 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/galleryCard"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:clickable="true"
+                android:focusable="true"
+                app:cardBackgroundColor="#222222"
+                app:cardCornerRadius="28dp"
+                app:cardElevation="0dp"
+                app:strokeColor="#FFFFFF"
+                app:strokeWidth="2dp">
+
+                <ImageView
+                    android:id="@+id/galleryThumb"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Gallery"
+                    android:scaleType="centerCrop" />
+            </com.google.android.material.card.MaterialCardView>
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/modeBtn"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="56dp"
-                android:layout_weight="1"
-                android:text="MODE: AUTO"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:text="🤖 AUTO"
                 android:textColor="#FFFFFF"
-                app:cornerRadius="28dp"
+                app:cornerRadius="24dp"
                 app:strokeColor="#FFFFFF" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/shutterBtn"
                 android:layout_width="76dp"
                 android:layout_height="76dp"
-                android:layout_marginStart="12dp"
-                android:layout_marginEnd="12dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:padding="0dp"
@@ -121,15 +256,19 @@
                 app:strokeColor="#888888"
                 app:strokeWidth="4dp" />
 
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/flipBtn"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="56dp"
-                android:layout_weight="1"
-                android:text="FLIP"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:text="🤳 FLIP"
                 android:textColor="#FFFFFF"
-                app:cornerRadius="28dp"
+                app:cornerRadius="24dp"
                 app:strokeColor="#FFFFFF" />
         </LinearLayout>
     </LinearLayout>
