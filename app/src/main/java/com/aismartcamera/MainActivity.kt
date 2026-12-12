@@ -1,17 +1,32 @@
 package com.aismartcamera
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.RectF
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.net.Uri
 import android.os.Bundle
+import android.os.CountDownTimer
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Size
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -32,6 +47,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -52,11 +69,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeBtn: Button
     private lateinit var zoomSeek: SeekBar
     private lateinit var zoomLabel: TextView
+    private lateinit var flashBtn: Button
+    private lateinit var timerBtn: Button
+    private lateinit var gridBtn: Button
+    private lateinit var countdownText: TextView
+    private lateinit var evRow: View
+    private lateinit var evSeek: SeekBar
+    private lateinit var evLabel: TextView
+    private lateinit var galleryThumb: ImageView
+    private lateinit var sensorManager: SensorManager
 
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
     private var lensFacing = CameraSelector.LENS_FACING_BACK
 
+    // AI state
     private var autoMode = true
     private var phase = Phase.SCANNING
     private var scanStart = 0L
@@ -69,11 +96,37 @@ class MainActivity : AppCompatActivity() {
     private var lastFocus = 0L
     private var lastManualZoom = 0L
 
+    // Pro controls state
+    private val flashLabels = arrayOf("⚡ OFF", "⚡ AUTO", "⚡ ON", "🔦 TORCH")
+    private var flashIdx = 0
+    private val timerSecs = intArrayOf(0, 3, 10)
+    private var timerIdx = 0
+    private var showGrid = true
+    private var evLower = 0
+    private var evStep = 1f
+    private var countdown: CountDownTimer? = null
+    private var lastPhotoUri: Uri? = null
+    private var tiltSmoothed = 0f
+
     private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val zoomObserver = Observer<ZoomState> { zs ->
         zoomLabel.text = String.format(Locale.US, "%.1fx", zs.zoomRatio)
         zoomSeek.progress = (zs.linearZoom * 100).toInt()
+    }
+
+    private val sensorListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            val ax = e.values[0]
+            val ay = e.values[1]
+            if (ay < abs(ax)) return // phone seedha (portrait) nahi hai to ignore
+            val tilt = Math.toDegrees(atan2((-ax).toDouble(), ay.toDouble())).toFloat()
+            tiltSmoothed = tiltSmoothed * 0.8f + tilt * 0.2f
+            overlay.updateTilt(tiltSmoothed)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
     private val permissionLauncher =
@@ -91,6 +144,15 @@ class MainActivity : AppCompatActivity() {
         modeBtn = findViewById(R.id.modeBtn)
         zoomSeek = findViewById(R.id.zoomSeek)
         zoomLabel = findViewById(R.id.zoomLabel)
+        flashBtn = findViewById(R.id.flashBtn)
+        timerBtn = findViewById(R.id.timerBtn)
+        gridBtn = findViewById(R.id.gridBtn)
+        countdownText = findViewById(R.id.countdownText)
+        evRow = findViewById(R.id.evRow)
+        evSeek = findViewById(R.id.evSeek)
+        evLabel = findViewById(R.id.evLabel)
+        galleryThumb = findViewById(R.id.galleryThumb)
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
         // Preview ko 3:4 rakho taaki AI box aur preview match karein
         val container = findViewById<FrameLayout>(R.id.container)
@@ -101,10 +163,10 @@ class MainActivity : AppCompatActivity() {
 
         modeBtn.setOnClickListener {
             autoMode = !autoMode
-            modeBtn.text = if (autoMode) "MODE: AUTO" else "MODE: GUIDE"
+            modeBtn.text = if (autoMode) "🤖 AUTO" else "🧭 GUIDE"
             perfectSince = 0L
         }
-        findViewById<Button>(R.id.shutterBtn).setOnClickListener { takePhoto() }
+        findViewById<Button>(R.id.shutterBtn).setOnClickListener { onShutter() }
         findViewById<Button>(R.id.relockBtn).setOnClickListener { startScan() }
         findViewById<Button>(R.id.flipBtn).setOnClickListener {
             lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK)
@@ -112,6 +174,17 @@ class MainActivity : AppCompatActivity() {
             startScan()
             startCamera()
         }
+        flashBtn.setOnClickListener { cycleFlash() }
+        timerBtn.setOnClickListener {
+            timerIdx = (timerIdx + 1) % timerSecs.size
+            timerBtn.text = if (timerIdx == 0) "⏱ OFF" else "⏱ ${timerSecs[timerIdx]}s"
+        }
+        gridBtn.setOnClickListener {
+            showGrid = !showGrid
+            overlay.showGrid = showGrid
+            gridBtn.text = if (showGrid) "▦ ON" else "▦ OFF"
+        }
+        findViewById<View>(R.id.galleryCard).setOnClickListener { openGallery() }
 
         // Zoom slider (manual)
         zoomSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -120,6 +193,18 @@ class MainActivity : AppCompatActivity() {
                     camera?.cameraControl?.setLinearZoom(progress / 100f)
                     lastManualZoom = SystemClock.elapsedRealtime()
                 }
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        // Exposure (EV) slider
+        evSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                val idx = progress + evLower
+                updateEvLabel(idx)
+                if (fromUser) camera?.cameraControl?.setExposureCompensationIndex(idx)
             }
 
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -152,9 +237,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         startScan()
+        loadLastPhoto()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED
         ) startCamera() else permissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (accel != null) {
+            sensorManager.registerListener(sensorListener, accel, SensorManager.SENSOR_DELAY_UI)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        sensorManager.unregisterListener(sensorListener)
+        cancelCountdown()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event?.repeatCount == 0) onShutter()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun startCamera() {
@@ -183,7 +291,137 @@ class MainActivity : AppCompatActivity() {
             provider.unbindAll()
             camera = provider.bindToLifecycle(this, selector, preview, imageCapture, analysis)
             camera?.cameraInfo?.zoomState?.observe(this, zoomObserver)
+            setupExposure()
+            applyFlash()
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    // ---------- Pro controls ----------
+
+    private fun setupExposure() {
+        val es = camera?.cameraInfo?.exposureState
+        if (es != null && es.isExposureCompensationSupported) {
+            val range = es.exposureCompensationRange
+            evLower = range.lower
+            evStep = es.exposureCompensationStep.toFloat()
+            evSeek.max = range.upper - range.lower
+            evSeek.progress = es.exposureCompensationIndex - range.lower
+            updateEvLabel(es.exposureCompensationIndex)
+            evRow.visibility = View.VISIBLE
+        } else {
+            evRow.visibility = View.GONE
+        }
+    }
+
+    private fun updateEvLabel(idx: Int) {
+        evLabel.text = if (idx == 0) "EV 0"
+        else String.format(Locale.US, "EV %+.1f", idx * evStep)
+    }
+
+    private fun cycleFlash() {
+        if (camera?.cameraInfo?.hasFlashUnit() != true) {
+            Toast.makeText(this, "Is camera mein flash nahi hai", Toast.LENGTH_SHORT).show()
+            return
+        }
+        flashIdx = (flashIdx + 1) % flashLabels.size
+        applyFlash()
+    }
+
+    private fun applyFlash() {
+        if (camera?.cameraInfo?.hasFlashUnit() != true) {
+            flashIdx = 0
+            flashBtn.text = "⚡ N/A"
+            return
+        }
+        imageCapture?.flashMode = when (flashIdx) {
+            1 -> ImageCapture.FLASH_MODE_AUTO
+            2 -> ImageCapture.FLASH_MODE_ON
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+        camera?.cameraControl?.enableTorch(flashIdx == 3)
+        flashBtn.text = flashLabels[flashIdx]
+    }
+
+    private fun onShutter() {
+        window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        if (countdown != null) {
+            cancelCountdown()
+            return
+        }
+        val sec = timerSecs[timerIdx]
+        if (sec == 0) capture() else startCountdown(sec)
+    }
+
+    private fun startCountdown(sec: Int) {
+        countdownText.visibility = View.VISIBLE
+        countdownText.text = sec.toString()
+        countdown = object : CountDownTimer(sec * 1000L, 1000L) {
+            override fun onTick(msLeft: Long) {
+                countdownText.text = ((msLeft + 999) / 1000).toString()
+            }
+
+            override fun onFinish() {
+                cancelCountdown()
+                capture()
+            }
+        }.start()
+    }
+
+    private fun cancelCountdown() {
+        countdown?.cancel()
+        countdown = null
+        countdownText.visibility = View.GONE
+    }
+
+    // ---------- Gallery ----------
+
+    private fun loadLastPhoto() {
+        ioExecutor.execute {
+            try {
+                val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.Images.Media._ID),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf("Pictures/AISmartCamera%"),
+                    "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val uri = ContentUris.withAppendedId(collection, c.getLong(0))
+                        lastPhotoUri = uri
+                        showThumb(uri)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun showThumb(uri: Uri) {
+        ioExecutor.execute {
+            try {
+                val bmp = contentResolver.loadThumbnail(uri, Size(240, 240), null)
+                runOnUiThread { galleryThumb.setImageBitmap(bmp) }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun openGallery() {
+        val uri = lastPhotoUri
+        if (uri == null) {
+            Toast.makeText(this, "Abhi koi photo nahi hai", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "image/jpeg")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Photo kholne wala app nahi mila", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ---------- Subject lock logic ----------
@@ -261,7 +499,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** User ne jis cheez par tap kiya use lock karo. */
+    /** Subject par tap = lock. Khali jagah par tap = wahan focus. */
     private fun lockAt(x: Float, y: Float) {
         val w = overlay.width.toFloat()
         val h = overlay.height.toFloat()
@@ -275,7 +513,9 @@ class MainActivity : AppCompatActivity() {
             .minByOrNull { it.box.width() * it.box.height() }
 
         if (hit == null) {
-            Toast.makeText(this, "Yahan koi subject nahi mila, kisi cheez par tap karo", Toast.LENGTH_SHORT).show()
+            val p = previewView.meteringPointFactory.createPoint(x, y)
+            camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(p).build())
+            Toast.makeText(this, "📍 Focus yahan", Toast.LENGTH_SHORT).show()
             return
         }
         lockOn(hit, SystemClock.elapsedRealtime())
@@ -339,12 +579,12 @@ class MainActivity : AppCompatActivity() {
         if (now - perfectSince > 1200 && now - lastShot > 3000) {
             lastShot = now
             perfectSince = 0L
-            takePhoto()
+            capture()
         }
     }
 
-    private fun takePhoto() {
-        val capture = imageCapture ?: return
+    private fun capture() {
+        val c = imageCapture ?: return
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "AI_${System.currentTimeMillis()}")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -354,12 +594,16 @@ class MainActivity : AppCompatActivity() {
             contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
         ).build()
 
-        capture.takePicture(
+        c.takePicture(
             options,
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     Toast.makeText(this@MainActivity, "Photo save ho gayi ✅", Toast.LENGTH_SHORT).show()
+                    output.savedUri?.let {
+                        lastPhotoUri = it
+                        showThumb(it)
+                    }
                 }
 
                 override fun onError(e: ImageCaptureException) {
@@ -372,5 +616,6 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         analysisExecutor.shutdown()
+        ioExecutor.shutdown()
     }
 }
