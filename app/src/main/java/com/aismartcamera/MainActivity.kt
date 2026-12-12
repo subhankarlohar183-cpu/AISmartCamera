@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.text.InputType
 import android.util.Size
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
@@ -25,12 +26,17 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
@@ -61,6 +67,7 @@ class MainActivity : AppCompatActivity() {
         private const val SCAN_MS = 2500L              // itna time subject chunne mein
         private const val LOST_MS = 1500L              // subject itni der gayab to dobara scan
         private const val MANUAL_ZOOM_PAUSE_MS = 4000L // manual zoom ke baad auto-zoom ruka rahega
+        private const val AI_STATIC_MS = 10000L        // AI frame (bina tracking wala) itni der valid
     }
 
     private lateinit var previewView: PreviewView
@@ -113,8 +120,17 @@ class MainActivity : AppCompatActivity() {
     private var pay = 0f
     private var paz = 0f
 
+    // AI Shot state
+    private var aiBusy = false
+    private var aiRegion: RectF? = null   // AI ka hero crop (anchor object ke relative)
+    private var aiLabel: String? = null
+    private var aiTip: String? = null
+    private var aiStart = 0L
+    private var virtualAnchor = false     // true = anchor poora frame (tracking nahi)
+
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val netExecutor = Executors.newSingleThreadExecutor()
 
     private val zoomObserver = Observer<ZoomState> { zs ->
         zoomLabel.text = String.format(Locale.US, "%.1fx", zs.zoomRatio)
@@ -197,6 +213,8 @@ class MainActivity : AppCompatActivity() {
             gridBtn.text = if (showGrid) "▦ ON" else "▦ OFF"
         }
         findViewById<View>(R.id.galleryCard).setOnClickListener { openGallery() }
+        findViewById<View>(R.id.aiBtn).setOnClickListener { startAiShot() }
+        findViewById<View>(R.id.settingsBtn).setOnClickListener { showAiSettings() }
 
         // Zoom slider (manual)
         zoomSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -443,6 +461,10 @@ class MainActivity : AppCompatActivity() {
         locked = null
         scanStart = 0L
         perfectSince = 0L
+        aiRegion = null
+        aiLabel = null
+        aiTip = null
+        virtualAnchor = false
     }
 
     /** Har analysed frame par chalta hai (main thread). */
@@ -451,6 +473,7 @@ class MainActivity : AppCompatActivity() {
         brightSmoothed = if (brightSmoothed < 0f) brightness
         else brightSmoothed * 0.85f + brightness * 0.15f
         overlay.mirror = lensFacing == CameraSelector.LENS_FACING_FRONT
+        if (aiBusy) return // AI jawab de raha hai, tab tak frame na badlo
         val now = SystemClock.elapsedRealtime()
         if (phase == Phase.SCANNING) scanFrame(cands, now) else lockedFrame(cands, now)
     }
@@ -485,37 +508,57 @@ class MainActivity : AppCompatActivity() {
     private fun lockedFrame(cands: List<Subject>, now: Long) {
         val cur = locked ?: run { startScan(); return }
 
-        val match = cands.maxByOrNull { iou(it.box, cur.box) }
-            ?.takeIf { iou(it.box, cur.box) > 0.2f }
-
         var visible = false
-        if (match != null) {
-            val eye = if (cur.eyeY >= 0f && match.eyeY >= 0f)
-                cur.eyeY + (match.eyeY - cur.eyeY) * 0.4f else match.eyeY
-            locked = match.copy(box = smooth(cur.box, match.box), eyeY = eye)
-            lastSeenLocked = now
+        if (virtualAnchor) {
             visible = true
-        } else if (now - lastSeenLocked > LOST_MS) {
-            startScan()
-            hintText.text = "Subject kho gaya, dobara dhoondh raha hoon…"
-            overlay.update(null, cands, OverlayState.SCANNING)
-            overlay.updateTarget(null)
-            return
+            if (now - aiStart > AI_STATIC_MS) {
+                startScan()
+                hintText.text = "AI frame purana ho gaya — ✨ dobara dabao"
+                overlay.update(null, cands, OverlayState.SCANNING)
+                overlay.updateTarget(null)
+                return
+            }
+        } else {
+            val match = cands.maxByOrNull { iou(it.box, cur.box) }
+                ?.takeIf { iou(it.box, cur.box) > 0.2f }
+            if (match != null) {
+                val eye = if (cur.eyeY >= 0f && match.eyeY >= 0f)
+                    cur.eyeY + (match.eyeY - cur.eyeY) * 0.4f else match.eyeY
+                locked = match.copy(box = smooth(cur.box, match.box), eyeY = eye)
+                lastSeenLocked = now
+                visible = true
+            } else if (now - lastSeenLocked > LOST_MS) {
+                startScan()
+                hintText.text = "Subject kho gaya, dobara dhoondh raha hoon…"
+                overlay.update(null, cands, OverlayState.SCANNING)
+                overlay.updateTarget(null)
+                return
+            }
         }
 
-        val subject = locked ?: return
+        val anchor = locked ?: return
+        val region = aiRegion
+        val subject = if (region != null) regionSubject(anchor, region) else anchor
         val ctx = FrameContext(
             tiltSmoothed,
             shake < 0.6f,
             if (brightSmoothed < 0f) 128f else brightSmoothed
         )
-        val advice = FrameAdvisor.advise(subject, ctx)
+        val advice = FrameAdvisor.advise(subject, ctx, region != null)
         val perfect = visible && advice.verdict == Verdict.PERFECT
 
         overlay.update(subject, emptyList(), if (perfect) OverlayState.PERFECT else OverlayState.ADJUSTING)
         overlay.updateTarget(if (perfect) null else advice.target)
-        val prefix = if (autoMode) "🔒🤖 " else "🔒🧭 "
-        hintText.text = prefix + (if (perfect) advice.message else "${advice.score}% · ${advice.message}")
+
+        hintText.text = if (region != null) {
+            val head = "✨ ${aiLabel ?: "AI shot"}"
+            val tip = aiTip
+            if (perfect) "$head · Ready ✅\n${if (!tip.isNullOrBlank()) tip else advice.message}"
+            else "$head · ${advice.score}%\n${advice.message}"
+        } else {
+            val prefix = if (autoMode) "🔒🤖 " else "🔒🧭 "
+            prefix + (if (perfect) advice.message else "${advice.score}% · ${advice.message}")
+        }
 
         focusOn(subject, false)
         if (autoMode) {
@@ -543,6 +586,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "📍 Focus yahan", Toast.LENGTH_SHORT).show()
             return
         }
+        aiRegion = null
+        virtualAnchor = false
         lockOn(hit, SystemClock.elapsedRealtime())
     }
 
@@ -569,6 +614,152 @@ class MainActivity : AppCompatActivity() {
             old.right + (new.right - old.right) * a,
             old.bottom + (new.bottom - old.bottom) * a
         )
+    }
+
+    // ---------- AI Shot (cloud AI se best frame) ----------
+
+    private fun startAiShot() {
+        if (aiBusy) return
+        if (!AiScene.hasKey(this)) {
+            Toast.makeText(this, "Pehle AI key daalo", Toast.LENGTH_LONG).show()
+            showAiSettings()
+            return
+        }
+        val bmp = previewView.bitmap
+        if (bmp == null) {
+            Toast.makeText(this, "Camera abhi ready nahi hai", Toast.LENGTH_SHORT).show()
+            return
+        }
+        aiBusy = true
+        hintText.text = "✨ AI shot dhoondh raha hai…\n(phone ko sthir rakho)"
+        overlay.updateTarget(null)
+        netExecutor.execute {
+            try {
+                val shot = AiScene.analyze(this, AiScene.encode(bmp))
+                runOnUiThread { applyAiShot(shot) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    aiBusy = false
+                    val msg = "AI error: ${e.message?.take(200)}"
+                    hintText.text = msg
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun applyAiShot(shot: AiShot) {
+        aiBusy = false
+        val now = SystemClock.elapsedRealtime()
+        // Front camera ka preview mirrored hota hai, analysis nahi
+        val ai = if (lensFacing == CameraSelector.LENS_FACING_FRONT)
+            RectF(1f - shot.box.right, shot.box.top, 1f - shot.box.left, shot.box.bottom)
+        else RectF(shot.box)
+        val aiArea = max(ai.width() * ai.height(), 0.0001f)
+
+        // AI ke crop ko jis detected object ke andar hai use "anchor" banao (tracking ke liye)
+        var anchor: Subject? = null
+        for (c in lastCandidates) {
+            val iw = min(c.box.right, ai.right) - max(c.box.left, ai.left)
+            val ih = min(c.box.bottom, ai.bottom) - max(c.box.top, ai.top)
+            if (iw <= 0f || ih <= 0f) continue
+            val cover = (iw * ih) / aiArea
+            val best = anchor
+            if (cover > 0.6f && (best == null ||
+                        c.box.width() * c.box.height() < best.box.width() * best.box.height())
+            ) anchor = c
+        }
+
+        val found = anchor
+        if (found != null) {
+            val aw = max(found.box.width(), 0.01f)
+            val ah = max(found.box.height(), 0.01f)
+            virtualAnchor = false
+            aiRegion = RectF(
+                (ai.left - found.box.left) / aw,
+                (ai.top - found.box.top) / ah,
+                (ai.right - found.box.left) / aw,
+                (ai.bottom - found.box.top) / ah
+            )
+            lockOn(found, now)
+        } else {
+            virtualAnchor = true
+            aiRegion = RectF(ai)
+            lockOn(Subject(RectF(0f, 0f, 1f, 1f), "Frame"), now)
+        }
+        aiLabel = shot.label
+        aiTip = shot.tip
+        aiStart = now
+    }
+
+    /** Anchor object ke andar AI ka hero crop (current frame mein). */
+    private fun regionSubject(anchor: Subject, rel: RectF): Subject {
+        val aw = anchor.box.width()
+        val ah = anchor.box.height()
+        val box = RectF(
+            (anchor.box.left + rel.left * aw).coerceIn(0f, 1f),
+            (anchor.box.top + rel.top * ah).coerceIn(0f, 1f),
+            (anchor.box.left + rel.right * aw).coerceIn(0f, 1f),
+            (anchor.box.top + rel.bottom * ah).coerceIn(0f, 1f)
+        )
+        if (box.width() < 0.02f || box.height() < 0.02f) return anchor
+        return Subject(box, aiLabel ?: "AI shot")
+    }
+
+    private fun showAiSettings() {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+        }
+
+        val group = RadioGroup(this)
+        val rbGemini = RadioButton(this).apply {
+            text = "Google Gemini (free key milti hai)"
+            id = View.generateViewId()
+        }
+        val rbClaude = RadioButton(this).apply {
+            text = "Anthropic Claude (paid)"
+            id = View.generateViewId()
+        }
+        group.addView(rbGemini)
+        group.addView(rbClaude)
+        if (AiScene.provider(this) == AiScene.PROVIDER_CLAUDE) rbClaude.isChecked = true
+        else rbGemini.isChecked = true
+
+        val keyBox = EditText(this).apply {
+            hint = "API key yahan paste karo"
+            setText(AiScene.apiKey(this@MainActivity))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val modelBox = EditText(this).apply {
+            hint = "Model naam"
+            setText(AiScene.model(this@MainActivity))
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        group.setOnCheckedChangeListener { _, checkedId ->
+            val cur = modelBox.text.toString().trim()
+            if (cur.isEmpty() || cur == AiScene.DEFAULT_GEMINI_MODEL || cur == AiScene.DEFAULT_CLAUDE_MODEL) {
+                modelBox.setText(
+                    if (checkedId == rbClaude.id) AiScene.DEFAULT_CLAUDE_MODEL
+                    else AiScene.DEFAULT_GEMINI_MODEL
+                )
+            }
+        }
+        root.addView(group)
+        root.addView(keyBox)
+        root.addView(modelBox)
+
+        AlertDialog.Builder(this)
+            .setTitle("✨ AI Shot settings")
+            .setView(root)
+            .setPositiveButton("Save") { _, _ ->
+                val p = if (rbClaude.isChecked) AiScene.PROVIDER_CLAUDE else AiScene.PROVIDER_GEMINI
+                AiScene.save(this, p, keyBox.text.toString(), modelBox.text.toString())
+                Toast.makeText(this, "Save ho gaya ✅", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------- Camera actions ----------
@@ -642,5 +833,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         analysisExecutor.shutdown()
         ioExecutor.shutdown()
+        netExecutor.shutdown()
     }
 }
