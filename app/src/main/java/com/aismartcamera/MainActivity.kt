@@ -107,6 +107,11 @@ class MainActivity : AppCompatActivity() {
     private var countdown: CountDownTimer? = null
     private var lastPhotoUri: Uri? = null
     private var tiltSmoothed = 0f
+    private var brightSmoothed = -1f
+    private var shake = 0f
+    private var pax = 0f
+    private var pay = 0f
+    private var paz = 0f
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -120,6 +125,13 @@ class MainActivity : AppCompatActivity() {
         override fun onSensorChanged(e: SensorEvent) {
             val ax = e.values[0]
             val ay = e.values[1]
+            val az = e.values[2]
+            // Hilna (shake) naapo: pichhle reading se farq
+            val d = abs(ax - pax) + abs(ay - pay) + abs(az - paz)
+            pax = ax
+            pay = ay
+            paz = az
+            shake = shake * 0.8f + d * 0.2f
             if (ay < abs(ax)) return // phone seedha (portrait) nahi hai to ignore
             val tilt = Math.toDegrees(atan2((-ax).toDouble(), ay.toDouble())).toFloat()
             tiltSmoothed = tiltSmoothed * 0.8f + tilt * 0.2f
@@ -434,8 +446,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Har analysed frame par chalta hai (main thread). */
-    private fun onCandidates(cands: List<Subject>) {
+    private fun onCandidates(cands: List<Subject>, brightness: Float) {
         lastCandidates = cands
+        brightSmoothed = if (brightSmoothed < 0f) brightness
+        else brightSmoothed * 0.85f + brightness * 0.15f
         overlay.mirror = lensFacing == CameraSelector.LENS_FACING_FRONT
         val now = SystemClock.elapsedRealtime()
         if (phase == Phase.SCANNING) scanFrame(cands, now) else lockedFrame(cands, now)
@@ -446,6 +460,7 @@ class MainActivity : AppCompatActivity() {
         val best = cands.maxByOrNull { score(it) }
         val remaining = SCAN_MS - (now - scanStart)
         overlay.update(best, cands.filter { it !== best }, OverlayState.SCANNING)
+        overlay.updateTarget(null)
 
         if (remaining > 0) {
             val sec = ((remaining + 999) / 1000).toInt()
@@ -475,22 +490,32 @@ class MainActivity : AppCompatActivity() {
 
         var visible = false
         if (match != null) {
-            locked = Subject(smooth(cur.box, match.box), match.label)
+            val eye = if (cur.eyeY >= 0f && match.eyeY >= 0f)
+                cur.eyeY + (match.eyeY - cur.eyeY) * 0.4f else match.eyeY
+            locked = match.copy(box = smooth(cur.box, match.box), eyeY = eye)
             lastSeenLocked = now
             visible = true
         } else if (now - lastSeenLocked > LOST_MS) {
             startScan()
             hintText.text = "Subject kho gaya, dobara dhoondh raha hoon…"
             overlay.update(null, cands, OverlayState.SCANNING)
+            overlay.updateTarget(null)
             return
         }
 
         val subject = locked ?: return
-        val advice = FrameAdvisor.advise(subject)
+        val ctx = FrameContext(
+            tiltSmoothed,
+            shake < 0.6f,
+            if (brightSmoothed < 0f) 128f else brightSmoothed
+        )
+        val advice = FrameAdvisor.advise(subject, ctx)
         val perfect = visible && advice.verdict == Verdict.PERFECT
 
         overlay.update(subject, emptyList(), if (perfect) OverlayState.PERFECT else OverlayState.ADJUSTING)
-        hintText.text = (if (autoMode) "🔒🤖 " else "🔒🧭 ") + advice.message
+        overlay.updateTarget(if (perfect) null else advice.target)
+        val prefix = if (autoMode) "🔒🤖 " else "🔒🧭 "
+        hintText.text = prefix + (if (perfect) advice.message else "${advice.score}% · ${advice.message}")
 
         focusOn(subject, false)
         if (autoMode) {
