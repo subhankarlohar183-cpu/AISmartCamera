@@ -3,7 +3,9 @@ package com.aismartcamera
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
 import kotlin.math.abs
@@ -17,6 +19,7 @@ class OverlayView @JvmOverloads constructor(
 
     private var main: Subject? = null
     private var others: List<Subject> = emptyList()
+    private var target: RectF? = null
     private var state = OverlayState.SCANNING
     private var tilt = 0f
     var mirror = false
@@ -40,6 +43,13 @@ class OverlayView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeWidth = 8f
     }
+    private val ghostPaint = Paint().apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        color = Color.rgb(25, 227, 208)
+        pathEffect = DashPathEffect(floatArrayOf(28f, 18f), 0f)
+        isAntiAlias = true
+    }
     private val textPaint = Paint().apply {
         color = Color.WHITE
         textSize = 40f
@@ -56,6 +66,12 @@ class OverlayView @JvmOverloads constructor(
         this.main = main
         this.others = others
         this.state = state
+        invalidate()
+    }
+
+    /** Ideal frame (dotted) jahan subject ko lana hai. null = chhupa do. */
+    fun updateTarget(t: RectF?) {
+        target = t
         invalidate()
     }
 
@@ -79,7 +95,9 @@ class OverlayView @JvmOverloads constructor(
 
         drawLevel(canvas, w, h)
 
-        for (s in others) drawBox(canvas, s, thinPaint, w, h, false)
+        for (s in others) drawBox(canvas, s.box, thinPaint, w, h)
+
+        target?.let { drawBox(canvas, it, ghostPaint, w, h) }
 
         main?.let { s ->
             boxPaint.color = when (state) {
@@ -87,7 +105,9 @@ class OverlayView @JvmOverloads constructor(
                 OverlayState.ADJUSTING -> Color.rgb(255, 170, 0)
                 OverlayState.PERFECT -> Color.GREEN
             }
-            drawBox(canvas, s, boxPaint, w, h, true)
+            drawBox(canvas, s.box, boxPaint, w, h)
+            val left = if (mirror) 1f - s.box.right else s.box.left
+            canvas.drawText(s.label, left * w + 10f, s.box.top * h + 46f, textPaint)
         }
     }
 
@@ -100,21 +120,18 @@ class OverlayView @JvmOverloads constructor(
         levelPaint.color =
             if (abs(tilt) < 1.2f) Color.GREEN else Color.argb(220, 255, 255, 255)
 
-        // fixed side marks
         canvas.drawLine(cx - len * 1.6f, cy, cx - len * 1.15f, cy, levelPaint)
         canvas.drawLine(cx + len * 1.15f, cy, cx + len * 1.6f, cy, levelPaint)
 
-        // tilting horizon line
         canvas.save()
         canvas.rotate(-tilt, cx, cy)
         canvas.drawLine(cx - len, cy, cx + len, cy, levelPaint)
         canvas.restore()
     }
 
-    private fun drawBox(canvas: Canvas, s: Subject, paint: Paint, w: Float, h: Float, label: Boolean) {
-        val left = if (mirror) 1f - s.box.right else s.box.left
-        val right = if (mirror) 1f - s.box.left else s.box.right
-        canvas.drawRect(left * w, s.box.top * h, right * w, s.box.bottom * h, paint)
-        if (label) canvas.drawText(s.label, left * w + 10f, s.box.top * h + 46f, textPaint)
+    private fun drawBox(canvas: Canvas, box: RectF, paint: Paint, w: Float, h: Float) {
+        val left = if (mirror) 1f - box.right else box.left
+        val right = if (mirror) 1f - box.left else box.right
+        canvas.drawRect(left * w, box.top * h, right * w, box.bottom * h, paint)
     }
 }
