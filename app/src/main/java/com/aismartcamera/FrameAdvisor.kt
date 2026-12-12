@@ -37,6 +37,11 @@ object FrameAdvisor {
     private const val OBJ_MIN = 0.42f
     private const val OBJ_MAX = 0.74f
 
+    // AI "hero crop": subject frame ko zyada bharna chahiye (tight frame)
+    private const val HERO_IDEAL = 0.78f
+    private const val HERO_MIN = 0.62f
+    private const val HERO_MAX = 0.92f
+
     private const val EYE_LINE = 0.34f // aankhein upar-teesri line ke paas
     private const val MIN_BRIGHTNESS = 40f
     private const val MAX_TILT = 3.5f
@@ -50,7 +55,7 @@ object FrameAdvisor {
 
     private fun clamp01(v: Float) = v.coerceIn(0f, 1f)
 
-    fun advise(s: Subject?, ctx: FrameContext): Advice {
+    fun advise(s: Subject?, ctx: FrameContext, hero: Boolean = false): Advice {
         if (s == null) return Advice(Verdict.NO_SUBJECT, "Subject dhoondh raha hoon… phone ghumao")
 
         val f = s.face
@@ -83,6 +88,17 @@ object FrameAdvisor {
             ty = EYE_LINE
             tolX = 0.09f
             tolY = 0.06f
+        } else if (hero) {
+            sizeNow = sqrt(s.box.width() * s.box.height())
+            ideal = HERO_IDEAL
+            lo = HERO_MIN
+            hi = HERO_MAX
+            cx = s.box.centerX()
+            cy = s.box.centerY()
+            tx = 0.5f
+            ty = 0.5f
+            tolX = 0.10f
+            tolY = 0.10f
         } else {
             sizeNow = sqrt(s.box.width() * s.box.height())
             ideal = OBJ_IDEAL
@@ -108,11 +124,13 @@ object FrameAdvisor {
         // Auto-zoom: ideal size ki taraf dheere dheere
         val ratio = ideal / max(sizeNow, 0.01f)
         val raw = ((ratio - 1f) * 0.06f).coerceIn(-0.03f, 0.03f)
-        val zoomDelta = when {
+        val zoomRaw = when {
             sizeOk -> 0f
             raw >= 0f -> max(raw, 0.008f)
             else -> min(raw, -0.008f)
         }
+        // Hero crop: pehle sahi position, phir zoom-in (warna subject frame se bahar chala jayega)
+        val zoomDelta = if (hero && zoomRaw > 0f && (!xOk || !yOk)) 0f else zoomRaw
 
         // Framing score (0..100)
         val sizeErr = abs(ln(max(sizeNow, 0.01f) / ideal)) / ln(2f)
