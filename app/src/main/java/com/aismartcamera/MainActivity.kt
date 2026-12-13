@@ -119,6 +119,9 @@ class MainActivity : AppCompatActivity() {
     private var pax = 0f
     private var pay = 0f
     private var paz = 0f
+    private var lastGrid = FloatArray(0)
+    private var lastEvChange = 0L
+    private var lastManualEv = 0L
 
     // AI Shot state
     private var aiBusy = false
@@ -234,7 +237,10 @@ class MainActivity : AppCompatActivity() {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 val idx = progress + evLower
                 updateEvLabel(idx)
-                if (fromUser) camera?.cameraControl?.setExposureCompensationIndex(idx)
+                if (fromUser) {
+                    camera?.cameraControl?.setExposureCompensationIndex(idx)
+                    lastManualEv = SystemClock.elapsedRealtime()
+                }
             }
 
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -468,8 +474,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Har analysed frame par chalta hai (main thread). */
-    private fun onCandidates(cands: List<Subject>, brightness: Float) {
+    private fun onCandidates(cands: List<Subject>, grid: FloatArray) {
         lastCandidates = cands
+        lastGrid = grid
+        val brightness = SceneCheck.meanLuma(grid)
         brightSmoothed = if (brightSmoothed < 0f) brightness
         else brightSmoothed * 0.85f + brightness * 0.15f
         overlay.mirror = lensFacing == CameraSelector.LENS_FACING_FRONT
@@ -544,7 +552,8 @@ class MainActivity : AppCompatActivity() {
             shake < 0.6f,
             if (brightSmoothed < 0f) 128f else brightSmoothed
         )
-        val advice = FrameAdvisor.advise(subject, ctx, region != null)
+        val scene = SceneCheck.check(lastGrid, subject, cands, region != null)
+        val advice = FrameAdvisor.advise(subject, ctx, region != null, scene)
         val perfect = visible && advice.verdict == Verdict.PERFECT
 
         overlay.update(subject, emptyList(), if (perfect) OverlayState.PERFECT else OverlayState.ADJUSTING)
@@ -563,6 +572,7 @@ class MainActivity : AppCompatActivity() {
         focusOn(subject, false)
         if (autoMode) {
             if (visible) autoZoom(advice.zoomDelta)
+            autoExposure(scene.evSuggest)
             autoCapture(perfect)
         }
     }
@@ -772,6 +782,24 @@ class MainActivity : AppCompatActivity() {
             .coerceAtMost(4f)
             .coerceIn(zs.minZoomRatio, zs.maxZoomRatio)
         camera?.cameraControl?.setZoomRatio(target)
+    }
+
+    /** Subject andhera ya zyada chamakdar ho to EV khud badlo (sirf AUTO mode, manual ke baad ruk jata hai). */
+    private fun autoExposure(suggest: Int) {
+        if (suggest == 0) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEvChange < 1200 || now - lastManualEv < 6000) return
+        val es = camera?.cameraInfo?.exposureState ?: return
+        if (!es.isExposureCompensationSupported) return
+        val cur = es.exposureCompensationIndex
+        val range = es.exposureCompensationRange
+        val delta = max(1, (0.5f / evStep).toInt()) * suggest
+        val maxIdx = min(range.upper, (2f / evStep).toInt())
+        val next = (cur + delta).coerceIn(range.lower, maxIdx)
+        if (next == cur) return
+        lastEvChange = now
+        camera?.cameraControl?.setExposureCompensationIndex(next)
+        evSeek.progress = next - evLower
     }
 
     private fun focusOn(s: Subject, force: Boolean) {
