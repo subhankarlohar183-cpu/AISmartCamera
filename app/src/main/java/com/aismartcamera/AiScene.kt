@@ -12,8 +12,13 @@ import java.net.URL
 import kotlin.math.max
 import kotlin.math.min
 
-/** AI ne jo "best shot" suggest kiya: naam, ideal crop box (0..1) aur chhota tip. */
-data class AiShot(val label: String, val box: RectF, val tip: String)
+/** AI ne jo "best shot" suggest kiya: naam, ideal crop box (0..1), chhota tip aur Look. */
+data class AiShot(
+    val label: String,
+    val box: RectF,
+    val tip: String,
+    val look: String = "natural"
+)
 
 /**
  * Cloud AI (Gemini ya Claude) se scene ka best shot nikalta hai.
@@ -26,14 +31,21 @@ object AiScene {
     const val DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
 
     private val PROMPT = """
-You are a professional photography composition coach. The image is the live camera view (portrait 3:4).
-Pick the single best "hero shot" available RIGHT NOW: the most photogenic subject or detail, and the tightest strong crop around it.
-You may choose a detail instead of the whole object (for example the hood of a car, the face of a statue, one flower in a bunch).
-Prefer clean backgrounds, leading lines and rule of thirds.
+You are a street and travel photographer with a cinematic, editorial eye (moody film photography). The image is the live camera view (portrait 3:4).
+Pick the single best "hero shot" available RIGHT NOW and the tightest strong crop around it.
+
+Style to aim for:
+- Prefer a TIGHT, telephoto-style crop of a small, distant detail over the whole scene (a tiny family on a beach, one palm tree against the sky, a person crossing a pool of light, birds around a dome).
+- The subject stays small and calm inside generous negative space (sky, sea, sand, a plain wall).
+- Light is the hero: golden hour, backlight, pools of light, silhouettes, deep shadows.
+- One clear subject, off-center on a third, level horizon, room in the direction the subject faces or moves.
+- Helpful extras: natural frames (branches, arches), leading lines, layered depth, a person for scale, one accent colour.
+- Avoid: cluttered foreground, flat dull light, centered snapshots, busy edges, cut-off limbs.
+
 Reply with ONLY compact JSON, no markdown:
-{"subject":"2-4 word name in English","box":[x,y,w,h],"tip":"max 8 words coaching tip in Hinglish (Roman Hindi)"}
-box is the ideal final crop as fractions of the image width and height (0 to 1), origin at top-left, x and y are the top-left corner of the crop.
-Keep the box aspect ratio close to the image aspect ratio (3:4 portrait).
+{"subject":"2-4 word name in English","box":[x,y,w,h],"tip":"max 8 words coaching tip in Hinglish (Roman Hindi)","look":"warm|golden|bw|sepia|natural"}
+box is the ideal final crop as fractions of the image width and height (0 to 1), origin at top-left, x and y are the top-left corner of the crop. Keep the box aspect ratio close to 3:4 portrait.
+look is the colour grade that suits the scene: warm (faded warm film), golden (golden hour glow), bw (moody black and white), sepia, or natural.
 """.trimIndent()
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("ai_prefs", Context.MODE_PRIVATE)
@@ -172,6 +184,7 @@ Keep the box aspect ratio close to the image aspect ratio (3:4 portrait).
         h = min(max(h, 0.1f), 1f - y)
         val label = o.optString("subject", "AI shot").take(30)
         val tip = o.optString("tip", "").take(60)
-        return AiShot(label, RectF(x, y, x + w, y + h), tip)
+        val look = o.optString("look", "natural").lowercase().take(12)
+        return AiShot(label, RectF(x, y, x + w, y + h), tip, look)
     }
 }
