@@ -55,7 +55,12 @@ object FrameAdvisor {
 
     private fun clamp01(v: Float) = v.coerceIn(0f, 1f)
 
-    fun advise(s: Subject?, ctx: FrameContext, hero: Boolean = false): Advice {
+    fun advise(
+        s: Subject?,
+        ctx: FrameContext,
+        hero: Boolean = false,
+        scene: SceneReport? = null
+    ): Advice {
         if (s == null) return Advice(Verdict.NO_SUBJECT, "Subject dhoondh raha hoon… phone ghumao")
 
         val f = s.face
@@ -120,6 +125,8 @@ object FrameAdvisor {
         val levelOk = abs(ctx.tiltDeg) <= MAX_TILT
         val lightOk = ctx.brightness >= MIN_BRIGHTNESS
         val eyesOk = !person || s.eyesOpen >= 0.4f
+        val lightMsg = scene?.lightMsg
+        val layoutMsg = scene?.layoutMsg
 
         // Auto-zoom: ideal size ki taraf dheere dheere
         val ratio = ideal / max(sizeNow, 0.01f)
@@ -141,6 +148,8 @@ object FrameAdvisor {
                 - 10f * clamp01(abs(ctx.tiltDeg) / 8f)
                 - (if (ctx.steady) 0f else 10f)).toInt().coerceIn(0, 100)
         if (!lightOk) score = min(score, 40)
+        if (lightMsg != null) score = min(score, 55)
+        if (layoutMsg != null) score = min(score, 80)
 
         // Ideal frame (ghost) jahan subject ko lana hai
         val r = ratio.coerceIn(0.5f, 2f)
@@ -154,6 +163,7 @@ object FrameAdvisor {
 
         val msg: String? = when {
             !lightOk -> "🌑 Roshni bahut kam hai — torch/flash on karo ya light mein aao"
+            lightMsg != null -> lightMsg
             !sizeOk && sizeNow < lo -> "${s.label}: thoda paas aao / zoom in"
             !sizeOk -> "${s.label}: thoda peeche hato / zoom out"
             !levelOk ->
@@ -167,6 +177,7 @@ object FrameAdvisor {
                 val v = if (dy < 0) "Phone thoda UPAR karo ↑" else "Phone thoda NEECHE karo ↓"
                 if (person) "$v (aankhein upar-teesri line par)" else v
             }
+            layoutMsg != null -> layoutMsg
             !eyesOk -> "👀 Aankhein khuli rakhne bolo"
             !ctx.steady -> "🤚 Phone ko sthir rakho"
             else -> null
