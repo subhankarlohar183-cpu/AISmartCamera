@@ -12,7 +12,12 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+import java.nio.ByteBuffer
 import kotlin.math.min
+
+/** Roshni ka grid (upright image par): 12 columns x 16 rows, har cell 0..255 luma. */
+const val GRID_COLS = 12
+const val GRID_ROWS = 16
 
 /**
  * Saare boxes normalized (0..1) hain, upright camera image mein.
@@ -29,9 +34,9 @@ data class Subject(
     val eyesOpen: Float = 1f
 )
 
-/** Har frame par saare candidates + frame ki brightness (0..255) bhejta hai. */
+/** Har frame par saare candidates + roshni ka grid bhejta hai. */
 class SubjectAnalyzer(
-    private val onResult: (List<Subject>, Float) -> Unit
+    private val onResult: (List<Subject>, FloatArray) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private val faceDetector = FaceDetection.getClient(
@@ -56,8 +61,8 @@ class SubjectAnalyzer(
             proxy.close()
             return
         }
-        val brightness = measureBrightness(proxy)
         val rotation = proxy.imageInfo.rotationDegrees
+        val grid = measureGrid(proxy, rotation)
         val image = InputImage.fromMediaImage(media, rotation)
         val sideways = rotation == 90 || rotation == 270
         val w = if (sideways) proxy.height else proxy.width
@@ -66,56 +71,87 @@ class SubjectAnalyzer(
         faceDetector.process(image)
             .addOnSuccessListener { faces ->
                 if (faces.isNotEmpty()) {
-                    onResult(faces.map { personSubject(it, w, h) }, brightness)
+                    onResult(faces.map { personSubject(it, w, h) }, grid)
                     proxy.close()
                 } else {
-                    detectObjects(image, w, h, proxy, brightness)
+                    detectObjects(image, w, h, proxy, grid)
                 }
             }
             .addOnFailureListener {
-                onResult(emptyList(), brightness)
+                onResult(emptyList(), grid)
                 proxy.close()
             }
     }
 
-    private fun detectObjects(image: InputImage, w: Int, h: Int, proxy: ImageProxy, brightness: Float) {
+    private fun detectObjects(image: InputImage, w: Int, h: Int, proxy: ImageProxy, grid: FloatArray) {
         objectDetector.process(image)
             .addOnSuccessListener { list ->
                 onResult(
                     list.map {
                         Subject(norm(it.boundingBox, w, h), niceLabel(it.labels.firstOrNull()?.text))
                     },
-                    brightness
+                    grid
                 )
             }
-            .addOnFailureListener { onResult(emptyList(), brightness) }
+            .addOnFailureListener { onResult(emptyList(), grid) }
             .addOnCompleteListener { proxy.close() }
     }
 
-    /** Frame ki average roshni (Y plane se, tez sampling). */
-    private fun measureBrightness(proxy: ImageProxy): Float {
-        return try {
+    /**
+     * Frame ko 12x16 cells mein baant kar har cell ki roshni (Y plane se) naapta hai.
+     * Grid upright image ke hisaab se hai (boxes ke saath match karta hai).
+     */
+    private fun measureGrid(proxy: ImageProxy, rotation: Int): FloatArray {
+        val grid = FloatArray(GRID_COLS * GRID_ROWS) { 128f }
+        try {
             val plane = proxy.planes[0]
             val buf = plane.buffer
             val rowStride = plane.rowStride
             val pixStride = plane.pixelStride
-            var sum = 0L
-            var n = 0
-            var y = 0
-            while (y < proxy.height) {
-                var x = 0
-                while (x < proxy.width) {
-                    sum += buf.get(y * rowStride + x * pixStride).toInt() and 0xFF
-                    n++
-                    x += 16
+            val w = proxy.width
+            val h = proxy.height
+            for (j in 0 until GRID_ROWS) {
+                val v = (j + 0.5f) / GRID_ROWS
+                for (i in 0 until GRID_COLS) {
+                    val u = (i + 0.5f) / GRID_COLS
+                    val sxn: Float
+                    val syn: Float
+                    when (rotation) {
+                        90 -> {
+                            sxn = v
+                            syn = 1f - u
+                        }
+                        180 -> {
+                            sxn = 1f - u
+                            syn = 1f - v
+                        }
+                        270 -> {
+                            sxn = 1f - v
+                            syn = u
+                        }
+                        else -> {
+                            sxn = u
+                            syn = v
+                        }
+                    }
+                    val cx = (sxn * (w - 1)).toInt().coerceIn(3, w - 4)
+                    val cy = (syn * (h - 1)).toInt().coerceIn(3, h - 4)
+                    var sum = luma(buf, cy, cx, rowStride, pixStride)
+                    sum += luma(buf, cy, cx - 3, rowStride, pixStride)
+                    sum += luma(buf, cy, cx + 3, rowStride, pixStride)
+                    sum += luma(buf, cy - 3, cx, rowStride, pixStride)
+                    sum += luma(buf, cy + 3, cx, rowStride, pixStride)
+                    grid[j * GRID_COLS + i] = sum / 5f
                 }
-                y += 16
             }
-            if (n == 0) 128f else sum.toFloat() / n
         } catch (e: Exception) {
-            128f
+            // grid default (128) rehne do
         }
+        return grid
     }
+
+    private fun luma(buf: ByteBuffer, y: Int, x: Int, rowStride: Int, pixStride: Int): Int =
+        buf.get(y * rowStride + x * pixStride).toInt() and 0xFF
 
     private fun niceLabel(text: String?): String = when (text) {
         "Home good" -> "Ghar ka saaman"
